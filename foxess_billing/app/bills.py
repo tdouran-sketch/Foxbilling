@@ -325,7 +325,7 @@ def compare(bill, settings, computed, cycle=None):
                           "bill": theirs.get(r), "app": mine.get(r), "known": known})
             if theirs.get(r) and not known:
                 near = min(mine, key=lambda m: abs(m - r)) if mine else None
-                notes.append({"level": "warn", "text": f"The bill has {title} at {cents(r)}/kWh (\"{names[r]}\"), which isn't in your settings."
+                notes.append({"level": "warn", "about": f"{kind}:{r}", "text": f"The bill has {title} at {cents(r)}/kWh (\"{names[r]}\"), which isn't in your settings."
                               + (f" The closest you have is {cents(near)}." if near is not None else "")})
     if bill["usage"]:
         side("usage", "usage", bill["usage"], plan["usage"]["periods"] if plan else {}, set_gst, bill_gst)
@@ -334,20 +334,16 @@ def compare(bill, settings, computed, cycle=None):
     s = bill["supply"]
     mine = round((settings.get("supply") or 0) * set_gst, 3)
     if s["rate"] and abs(s["rate"] * bill_gst - mine) > 0.11:
-        notes.append({"level": "warn", "text": f"The bill's supply charge is {cents(round(s['rate'] * bill_gst, 3))} a day. Your settings have {cents(mine)}."})
+        notes.append({"level": "warn", "about": "supply", "text": f"The bill's supply charge is {cents(round(s['rate'] * bill_gst, 3))} a day. Your settings have {cents(mine)}."})
     days = (dt.date.fromisoformat(bill["end"]) - dt.date.fromisoformat(bill["start"])).days + 1
     if cycle:
         n, anchor = cycle
-        first, last = dt.date.fromisoformat(bill["start"]), dt.date.fromisoformat(bill["end"])
-        nxt = last + dt.timedelta(days=1)
+        nxt = dt.date.fromisoformat(bill["end"]) + dt.timedelta(days=1)
         app_start = anchor + dt.timedelta(days=round((nxt - anchor).days / n) * n)
         day = lambda d: f"{d.day} {d.strftime('%b')}"
-        if days != n and (nxt - anchor).days % n:
-            notes.append({"level": "warn", "text": f"This bill ran for {days} days, so your next one should start on {day(nxt)}. Your settings use a "
+        if (nxt - anchor).days % n:
+            notes.append({"level": "warn", "about": "cycle", "text": f"This bill ran for {days} days, so your next one should start on {day(nxt)}. Your settings use a "
                                                    f"{n}-day cycle, which starts it on {day(app_start)}."})
-        elif (first - anchor).days % n:
-            notes.append({"level": "warn", "text": f"This bill covers {days} days from {bill['start'][8:].lstrip('0')}/{bill['start'][5:7]}, "
-                                                   "which doesn't line up with the billing cycle in your settings."})
     use, feed = sum(x["amount"] for x in bill["usage"]) * bill_gst, sum(x["amount"] for x in bill["feedin"])
     sup = (s["amount"] or 0) * bill_gst
     itemised = bool(bill["usage"] or bill["feedin"])
@@ -376,3 +372,58 @@ def compare(bill, settings, computed, cycle=None):
     return {"days": days, "complete": full, "app_total": app_total, "difference": bill["total"] - app_total if app_total is not None else None,
             "rows": rows, "rates": rates, "notes": notes,
             "kwh": {"bill_in": k_in if bill["usage"] else None, "app_in": tot["import"], "bill_out": k_out if bill["feedin"] else None, "app_out": tot["export"]}}
+
+
+def next_length(first, nxt, days):
+    """How long the bill after this one should run. A bill from the 16th to the 15th is monthly, so its length changes each time."""
+    if first.day != nxt.day:
+        return days
+    y, m = (nxt.year + 1, 1) if nxt.month == 12 else (nxt.year, nxt.month + 1)
+    end = dt.date(y + m // 12, m % 12 + 1, 1) - dt.timedelta(days=1)
+    return (dt.date(y, m, min(nxt.day, end.day)) - nxt).days
+
+
+def suggest(bill, settings, slots, today, cycle=None):
+    """Settings this bill says should change, for the person to tick. Each one carries the helpers it would set.
+    slots: [{"kind", "name", "rate", "eid"}] for the rates switched on in the settings. Old bills suggest nothing."""
+    first, last = dt.date.fromisoformat(bill["start"]), dt.date.fromisoformat(bill["end"])
+    nxt, out = last + dt.timedelta(days=1), []
+    days = (nxt - first).days
+    set_gst, bill_gst = 1 + (settings.get("gst") or 0) / 100, 1.1 if bill["gst_added"] else 1.0
+    day = lambda d: f"{d.day} {d.strftime('%b %Y')}"
+    if cycle:
+        n, anchor = cycle
+        length = next_length(first, nxt, days)
+        if 0 <= (today - nxt).days < length and ((nxt - anchor).days % n or n != length):
+            at = anchor + dt.timedelta(days=(today - anchor).days // n * n)
+            span = lambda a, k: f"{day(a)} to {day(a + dt.timedelta(days=k - 1))} ({k} days)"
+            out.append({"id": "cycle", "about": "cycle", "label": "Current billing cycle", "from": span(at, n), "to": span(nxt, length),
+                        "set": [["input_datetime.bill_cycle_start_date", nxt.isoformat()], ["input_number.bill_cycle_days", length]]})
+    if not 0 <= (today - last).days <= 60:
+        return out
+    s = bill["supply"]["rate"]
+    if s and abs(s * bill_gst - (settings.get("supply") or 0) * set_gst) > 0.11:
+        new = round(s * bill_gst / set_gst, 3)
+        out.append({"id": "supply", "about": "supply", "label": "Supply charge", "from": f"{cents(settings.get('supply') or 0)} a day", "to": f"{cents(new)} a day",
+                    "set": [["input_number.bill_supply_charge", new]]})
+    for kind, lines, sm, bm in (("usage", bill["usage"], set_gst, bill_gst), ("feedin", bill["feedin"], 1, 1)):
+        have = {}
+        for x in slots:
+            if x["kind"] == kind and x["rate"]:
+                have.setdefault((x["name"], x["rate"]), []).append(x["eid"])
+        theirs = [(x["name"], round(x["rate"] * bm / sm, 3), x["kwh"]) for x in lines if x["rate"]]
+        near = lambda a, b: abs(a - b) * sm <= 0.06
+        new = [t for t in theirs if not any(near(t[1], r) for _, r in have)]
+        old = [k for k in have if not any(near(t[1], k[1]) for t in theirs)]
+        words = lambda n: set(re.findall(r"[a-z]+", re.sub(r"feed.?in|usage|step", " ", n.lower())))
+        for i, (name, rate, kwh) in enumerate(new):
+            fits = [k for k in old if words(k[0]) and words(k[0]) == words(name)]
+            if not fits and len(new) == len(old) == 1:
+                fits = old
+            if len(fits) != 1 or not 0.4 <= rate / fits[0][1] <= 2.5:  # not sure which rate it replaces, so leave it to the person
+                continue
+            k = fits[0]
+            out.append({"id": f"{kind}:{i}", "about": f"{kind}:{round(rate * sm, 3)}", "label": k[0], "from": f"{cents(k[1])}/kWh", "to": f"{cents(rate)}/kWh",
+                        "set": [[eid, rate] for eid in have[k]]})
+            old.remove(k)
+    return out

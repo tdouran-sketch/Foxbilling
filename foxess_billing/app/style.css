@@ -119,3 +119,7 @@ label.chk{display:flex;flex-direction:row;gap:8px;align-items:center;font-size:1
 .alertcard.calm{border-left-color:var(--line)}
 .quote{border-left:3px solid var(--line);padding-left:10px;margin:8px 0;color:var(--mute)}
 @media(max-width:640px){.bline{grid-template-columns:1fr 1fr 1fr 40px;padding-bottom:10px;border-bottom:1px solid var(--line)}.bline label:first-child{grid-column:1/-1}.bline input,#billForm .row input{font-size:16px;width:100%}#billForm .row>label{flex-basis:120px}}
+.chg{display:flex;flex-direction:row;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:min(var(--rad),12px);padding:12px 14px;margin-top:8px;cursor:pointer;color:var(--ink);background:var(--bg)}
+.chg:has(:checked){border-color:var(--acc)}.chg input{width:22px;height:22px;margin:1px 0 0;flex:none;accent-color:var(--acc)}
+.chg b{font-size:15px;display:block}.chg small{display:block;font-size:13px;color:var(--mute)}.chg .new{color:var(--ink);font-size:14px}
+.alertcard.good{border-left-color:var(--tok)}

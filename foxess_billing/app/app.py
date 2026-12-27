@@ -2801,15 +2801,52 @@ def bill_read():
         return jsonify(error="That bill couldn't be read. Type the figures in instead."), 400
 
 
+def bill_result(b):
+    """The checked figures beside the app's own sums at the rates in Billing settings now, and the settings they suggest changing."""
+    c = load()
+    p, cycle, h = c.get("period") or {}, None, ha_helpers() or {}
+    if p.get("mode") == "cycle" and p.get("cycle_days") and p.get("cycle_anchor"):
+        cycle = (int(p["cycle_days"]), dt.date.fromisoformat(p["cycle_anchor"]))
+    slots = []
+    for kind, n in (("usage", USAGE_SLOTS), ("feedin", FEEDIN_SLOTS)):
+        for i in range(1, n + 1):
+            k = f"bill_{kind}_{i}_"
+            if h.get(f"input_boolean.{k}on") == "on":
+                slots.append({"kind": kind, "name": (_txt(h.get(f"input_text.{k}name")) or "").strip() or f"{'Usage' if kind == 'usage' else 'Feed-in'} {i}",
+                              "rate": _num(h.get(f"input_number.{k}rate")), "eid": f"input_number.{k}rate"})
+    live = h.get("input_boolean.bill_settings_imported") == "on"  # otherwise there are no helpers to change
+    return {**b, "compare": bills.compare(b, c, compute(c, b["start"], b["end"]), cycle),
+            "changes": bills.suggest(b, c, slots, dt.date.today(), cycle) if live else []}
+
+
 @app.post("/api/bill/check")
 def bill_check():
-    """Compare the checked figures with the app's own sums for the same days, at the rates in Billing settings now. Nothing is stored."""
+    """Compare the checked figures with the app's own. Nothing is stored or changed."""
     try:
-        b, c = bills.clean(request.get_json(silent=True)), load()
-        p, cycle = c.get("period") or {}, None
-        if p.get("mode") == "cycle" and p.get("cycle_days") and p.get("cycle_anchor"):
-            cycle = (int(p["cycle_days"]), dt.date.fromisoformat(p["cycle_anchor"]))
-        return jsonify({**b, "compare": bills.compare(b, c, compute(c, b["start"], b["end"]), cycle)})
+        return jsonify(bill_result(bills.clean(request.get_json(silent=True))))
+    except Exception as e:
+        return fail(e)
+
+
+@app.post("/api/bill/apply")
+def bill_apply():
+    """Make the changes the person ticked. They are worked out again here, and only made if they are still what was shown."""
+    try:
+        body = request.get_json(silent=True) or {}
+        b = bills.clean(body.get("bill"))
+        want = {str(x.get("id")): x.get("to") for x in body.get("changes") or [] if isinstance(x, dict)}
+        todo = [x for x in bill_result(b)["changes"] if want.get(x["id"]) == x["to"]]
+        if not want or len(todo) != len(want):
+            raise ValueError("Your settings changed since this was worked out. Compare again and choose the changes you want.")
+        for x in todo:
+            for eid, v in x["set"]:
+                ha_set(eid, v)
+        time.sleep(1)
+        now = ha_helpers(0) or {}
+        same = lambda eid, v: abs((_num(now.get(eid)) or 0) - v) < 0.0006 if isinstance(v, (int, float)) else str(now.get(eid))[:10] == v
+        done = [x for x in todo if all(same(eid, v) for eid, v in x["set"])]
+        missed = [x["label"] for x in todo if x not in done]
+        return jsonify(**bill_result(b), applied=done, missed=missed)
     except Exception as e:
         return fail(e)
 

@@ -15,6 +15,6 @@ Home Assistant sensors, pick the entity for each reading on that page. No key or
 saved stay as they are; Home Assistant only keeps its own history for about ten days by default.
 
 **Check a bill** compares the real bill from your power company with this app. Upload the PDF, check the figures it read,
-and it shows both totals for the same days and points out rates or a supply charge that differ from your settings. It never
-changes your settings itself. The bill is read in memory inside the add-on: neither the PDF nor its figures are stored.
+and it shows both totals for the same days and points out rates or a supply charge that differ from your settings. Under
+**Suggested changes** you can tick the ones you want, and only those are changed. The bill is read in memory inside the add-on: neither the PDF nor its figures are stored.
 Scanned pictures can't be read, so type those in.

@@ -550,6 +550,23 @@ let bf=null, bres=null;
 const c3=n=>n==null||n===""?"":String(+Number(n).toFixed(4));
 const cr=n=>n==null?"-":n<0?money(-n)+" credit":money(n);
 const blankBill=()=>({start:"",end:"",total:"",usage:[{name:"",kwh:"",rate:"",amount:""}],feedin:[{name:"",kwh:"",rate:"",amount:""}],supply:{},gst:"",gst_added:false,notices:[]});
+// what this bill says should change in Billing settings: nothing is ticked, and only what is ticked gets changed
+function changesBox(b){
+  const done=b.applied||[], miss=b.missed||[], ch=b.changes||[];
+  const did=done.length?`<div class="alertcard good" role="status"><b>Settings updated</b>${done.map(x=>`<p>${esc(x.label)}: ${esc(x.to)}<br><small class="hint">was ${esc(x.from)}</small></p>`).join("")}</div>`:"";
+  const bad=miss.length?`<div class="alertcard red" role="alert"><p>These didn't save: ${miss.map(esc).join(", ")}. Try again, or change them in Billing settings.</p></div>`:"";
+  const link=ch.length||b.compare.notes.some(n=>n.level=="warn")?`<p><a href="/all-settings/billing-settings" target="_top">Open Billing settings</a></p>`:"";
+  if(!ch.length) return did+bad+(done.length?"":`<p class="hint">No settings changes to suggest.</p>`)+link;
+  return did+bad+`<h3>Suggested changes</h3><p class="hint">Tick the ones you want. Nothing changes until you tap the button.</p>
+    ${ch.map((x,i)=>`<label class="chg"><input type="checkbox" data-chg="${i}"><span><b>${esc(x.label)}</b><small>Now: ${esc(x.from)}</small><small class="new">Change to: ${esc(x.to)}</small></span></label>`).join("")}
+    <p class="bbtns"><button class="go" id="chgGo" disabled>Change ticked settings</button></p><p class="warn" id="chgErr" role="alert"></p>`+link;
+}
+async function applyChanges(){
+  const b=$("#chgGo"), err=$("#chgErr"), pick=[...document.querySelectorAll("[data-chg]:checked")].map(x=>bres.changes[+x.dataset.chg]);
+  if(!pick.length) return; err.textContent=""; b.disabled=true; b.textContent="Changing…";
+  try{const before=bres.applied||[]; bres=await api("/api/bill/apply",{bill:bf,changes:pick.map(x=>({id:x.id,to:x.to}))}); bres.applied=[...before,...bres.applied]; drawResult(); setTimeout(refreshBilling,6000)}
+  catch(e){err.textContent=e.message; b.disabled=false; b.textContent="Change ticked settings"}
+}
 function drawResult(){
   const el=$("#billOut"), b=bres; el.hidden=!b; if(!b){el.innerHTML="";return}
   const c=b.compare, d=c.difference, close=d!=null&&Math.abs(d)<=Math.max(1,Math.abs(b.total)*.03);
@@ -563,12 +580,12 @@ function drawResult(){
   el.innerHTML=`<h2>${dmy(b.start)} to ${dmy(b.end)}</h2>
     <div class="stats">${stat("Your bill",cr(b.total),`${c.days} days`,b.total>0?"owe":"cred")}${stat("This app",cr(c.app_total),"at the rates in your settings now",c.app_total>0?"owe":"cred")}</div>
     <p><b class="${close||!c.complete?"":"warn"}">${say}</b></p>
-    ${c.notes.map(n=>`<div class="alertcard ${n.level=="warn"?"":"calm"}"><p>${esc(n.text)}</p></div>`).join("")}
-    ${c.notes.some(n=>n.level=="warn")?`<p><a href="/all-settings/billing-settings" target="_top">Open Billing settings</a></p>`:""}
+    ${changesBox(b)}
+    ${c.notes.filter(n=>!(b.changes||[]).some(x=>x.about&&x.about==n.about)).map(n=>`<div class="alertcard ${n.level=="warn"?"":"calm"}"><p>${esc(n.text)}</p></div>`).join("")}
     ${b.notices.length?`<h3>The bill mentions price changes</h3>${b.notices.map(n=>`<p class="quote">${esc(n)}</p>`).join("")}`:""}
     ${rows}${rates}
     <p class="bbtns" style="margin-top:16px"><button class="go" id="billDone">Done</button><button id="billBack">Change figures</button></p>
-    <p class="hint">This comparison isn't saved. It goes when you tap Done or leave the page.</p>`;
+    <p class="hint">Your bill isn't saved. It goes when you tap Done or leave the page. Any settings you changed stay changed.</p>`;
 }
 const fld=(label,path,v,type="number",extra="")=>`<label>${label}<input data-bf="${path}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(v??"")}" ${extra}></label>`;
 function lineRows(k){
@@ -631,6 +648,8 @@ async function checkBill(){
 document.addEventListener("click",e=>{
   const t=e.target, d=t.dataset||{};
   if(t.id=="billGo") checkBill();
+  else if(t.id=="chgGo") applyChanges();
+  else if(d.chg!==undefined) $("#chgGo").disabled=!document.querySelector("[data-chg]:checked");
   else if(t.id=="billCancel"||t.id=="billDone"){bf=bres=null; drawForm(); drawResult(); window.scrollTo(0,0)}
   else if(t.id=="billBack"){bres=null; drawResult(); drawForm()}
   else if(d.badd){bf[d.badd].push({name:"",kwh:"",rate:"",amount:""}); drawForm()}
