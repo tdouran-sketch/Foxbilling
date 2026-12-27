@@ -17,6 +17,8 @@ import requests
 import urllib.parse
 from flask import Flask, Response, jsonify, request
 
+import bills
+
 BASE = "https://www.foxesscloud.com"
 DIR = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR", DIR))  # Home Assistant add-on keeps settings and history in /data
@@ -37,6 +39,7 @@ NOTIFY_EVENTS = {"grid_down": True, "grid_up": True, "temp_warning": True, "temp
                  "load_warning": True, "load_clear": False}
 ALERT_EVENTS = ("grid_down", "temp_warning", "load_warning")  # the ones that stay "active" until they clear
 app = Flask(__name__, static_folder="static", static_url_path="")
+app.config["MAX_CONTENT_LENGTH"] = bills.MAX_PDF + 1024 * 1024
 
 
 # ---------------- time zone ----------------
@@ -2784,6 +2787,31 @@ def history_api():
     return jsonify(date=d.isoformat(), slots=slots, have=len(rows), paused=paused, note=note,
                    updated=aware(dt.datetime.fromtimestamp(st["at"])) if st.get("at") else None,
                    unsupported=kv_get("hist_unsupported") or [])
+
+
+# ---------------- checking a real bill: read, compare, forget ----------------
+@app.post("/api/bill/read")
+def bill_read():
+    """Read the figures out of a PDF. It is only ever held in memory: neither the PDF nor the figures are stored."""
+    try:
+        return jsonify(bills.parse(bills.pdf_text(request.get_data())))
+    except bills.BillError as e:
+        return fail(e)
+    except Exception:
+        return jsonify(error="That bill couldn't be read. Type the figures in instead."), 400
+
+
+@app.post("/api/bill/check")
+def bill_check():
+    """Compare the checked figures with the app's own sums for the same days, at the rates in Billing settings now. Nothing is stored."""
+    try:
+        b, c = bills.clean(request.get_json(silent=True)), load()
+        p, cycle = c.get("period") or {}, None
+        if p.get("mode") == "cycle" and p.get("cycle_days") and p.get("cycle_anchor"):
+            cycle = (int(p["cycle_days"]), dt.date.fromisoformat(p["cycle_anchor"]))
+        return jsonify({**b, "compare": bills.compare(b, c, compute(c, b["start"], b["end"]), cycle)})
+    except Exception as e:
+        return fail(e)
 
 
 def start_background():

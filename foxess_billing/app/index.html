@@ -14,6 +14,7 @@
   <button role="tab" id="tab-current" data-tab="current" aria-controls="pane-current">Right now</button>
   <button role="tab" id="tab-solar" data-tab="solar" aria-controls="pane-solar">Solar forecast</button>
   <button role="tab" id="tab-history" data-tab="history" aria-controls="pane-history">History</button>
+  <button role="tab" id="tab-bills" data-tab="bills" aria-controls="pane-bills">Check a bill</button>
 </div>
 
 <div class="pane" id="pane-current" role="tabpanel" aria-labelledby="tab-current">
@@ -35,7 +36,7 @@
 <div class="pane" id="pane-billing" role="tabpanel" aria-labelledby="tab-billing" hidden>
   <section><div class="sectionhd"><h2>Billing cycle</h2><span style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><a href="/all-settings/billing-settings" target="_top">Change billing period</a><span data-ring="bl"></span></span></div>
     <div class="stats" id="bstats">Loading…</div>
-    <p style="margin-top:12px"><button class="go" id="save">Update data</button></p>
+    <p style="margin-top:12px"><button class="go" id="save">Update data</button> <button data-tab="bills">Check a power bill</button></p>
     <p class="msg" id="msg"></p></section>
   <section><h2>Bill prediction</h2><div id="pred">Loading…</div></section>
   <section id="res" hidden><h2 id="resTitle">Bill so far</h2><p class="hint" id="resNote"></p><div id="cards"></div></section>
@@ -44,6 +45,16 @@
     <div class="calgrid" id="cal"></div>
     <p class="hint">Each day shows its bill total, kWh imported and exported, and solar generated. Days outlined in the accent colour fall inside your billing period. Select a day to see its bill and hour by hour data.</p>
     <div id="dayview"></div></section>
+</div>
+
+<div class="pane" id="pane-bills" role="tabpanel" aria-labelledby="tab-bills" hidden>
+  <section id="billAdd"><h2>Check a power bill</h2>
+    <p>Upload the PDF from your power company to see how it compares with this app.</p>
+    <p class="bbtns"><label class="upl"><input type="file" id="billFile" accept="application/pdf,.pdf">Upload PDF</label><button id="billType">Type it in</button></p>
+    <p class="msg" id="billMsg" role="status"></p>
+    <p class="hint">Your bill is read here on your Home Assistant and nothing is stored.</p></section>
+  <section id="billForm" hidden></section>
+  <section id="billOut" hidden></section>
 </div>
 
 <div class="pane" id="pane-notifications" role="tabpanel" aria-label="Notifications" hidden>
@@ -73,13 +84,14 @@ const n2=x=>Number.isFinite(Number(x))?Number(x).toFixed(2):x;
 const stat=(label,value,note="",cls="",small=false)=>`<div class="stat ${cls}"><small>${label}</small><b class="${small?"sm":""}">${value}</b><span>${note}</span></div>`;
 
 // ---- tabs ----
-const TABS=["billing","current","solar","history","notifications"];
+const TABS=["billing","current","solar","history","bills","notifications"];
 function showTab(t){
   if(!TABS.includes(t)) t="billing";
   TABS.forEach(n=>{
     $("#pane-"+n).hidden=n!=t;
     const b=$("#tab-"+n); if(b){b.setAttribute("aria-selected",n==t?"true":"false"); b.tabIndex=n==t?0:-1;}
   });
+  const on=$("#tab-"+t), bar=on&&on.parentElement; if(bar) bar.scrollLeft=on.offsetLeft-bar.offsetLeft-(bar.clientWidth-on.offsetWidth)/2; // keep the chosen tab in view on a phone
   try{if(t!="notifications")localStorage.setItem("tab",t)}catch(e){}
   try{history.replaceState(null,"","#"+t)}catch(e){}
   if(t=="history") setTimeout(()=>histShow(),0);
@@ -532,6 +544,97 @@ $("#hRefresh").onclick=()=>loadHist(true);
 $("#hDate").onchange=e=>{if(e.target.value){hDay=new Date(e.target.value+"T12:00");loadHist()}};
 setInterval(()=>{if(!document.hidden&&!$("#pane-history").hidden&&hDay&&hKey(hDay)==hKey(new Date())) loadHist()},300000);
 let hRz; window.addEventListener("resize",()=>{clearTimeout(hRz);hRz=setTimeout(()=>{if(!$("#pane-history").hidden&&hData)drawHist()},150)});
+
+// ---- check a real bill: upload, check the figures, compare. It lives only in this page and goes when it is closed ----
+let bf=null, bres=null;
+const c3=n=>n==null||n===""?"":String(+Number(n).toFixed(4));
+const cr=n=>n==null?"-":n<0?money(-n)+" credit":money(n);
+const blankBill=()=>({start:"",end:"",total:"",usage:[{name:"",kwh:"",rate:"",amount:""}],feedin:[{name:"",kwh:"",rate:"",amount:""}],supply:{},gst:"",gst_added:false,notices:[]});
+function drawResult(){
+  const el=$("#billOut"), b=bres; el.hidden=!b; if(!b){el.innerHTML="";return}
+  const c=b.compare, d=c.difference, close=d!=null&&Math.abs(d)<=Math.max(1,Math.abs(b.total)*.03);
+  const say=d==null?"Add your rates in Billing settings to compare.":!c.complete?"This app is missing some of these days, so the totals can't be compared fairly.":Math.abs(d)<.005?"Exactly the same.":`The bill is ${money(Math.abs(d))} ${d>0?"higher":"lower"} than this app worked out.`;
+  const k=x=>x==null?"-":x.toFixed(1);
+  const rates=c.rates.length?`<h3>kWh by rate</h3><div class="scroll"><table class="cmp"><tr><th>Rate</th><th>c/kWh</th><th>Bill kWh</th><th>App kWh</th></tr>
+    ${c.rates.map(r=>`<tr><td>${esc(r.name)}<br><small class="${r.known?"hint":"warn"}">${r.kind=="feedin"?"feed-in":"usage"}${r.known?"":", not in settings"}</small></td><td>${c3(r.rate.toFixed(3))}</td><td>${k(r.bill)}</td><td>${k(r.app)}</td></tr>`).join("")}</table></div>`:"";
+  const rows=c.rows.length?`<div class="scroll"><table class="cmp"><tr><th></th><th>Bill</th><th>App</th></tr>
+    ${c.rows.map(r=>`<tr><td>${r.label}</td><td>${r.bill==null?"-":money(r.bill)}</td><td>${r.app==null?"-":money(r.app)}</td></tr>`).join("")}
+    <tr class="sub"><td>Total</td><td>${money(b.total)}</td><td>${c.app_total==null?"-":money(c.app_total)}</td></tr></table></div>`:"";
+  el.innerHTML=`<h2>${dmy(b.start)} to ${dmy(b.end)}</h2>
+    <div class="stats">${stat("Your bill",cr(b.total),`${c.days} days`,b.total>0?"owe":"cred")}${stat("This app",cr(c.app_total),"at the rates in your settings now",c.app_total>0?"owe":"cred")}</div>
+    <p><b class="${close||!c.complete?"":"warn"}">${say}</b></p>
+    ${c.notes.map(n=>`<div class="alertcard ${n.level=="warn"?"":"calm"}"><p>${esc(n.text)}</p></div>`).join("")}
+    ${c.notes.some(n=>n.level=="warn")?`<p><a href="/all-settings/billing-settings" target="_top">Open Billing settings</a></p>`:""}
+    ${b.notices.length?`<h3>The bill mentions price changes</h3>${b.notices.map(n=>`<p class="quote">${esc(n)}</p>`).join("")}`:""}
+    ${rows}${rates}
+    <p class="bbtns" style="margin-top:16px"><button class="go" id="billDone">Done</button><button id="billBack">Change figures</button></p>
+    <p class="hint">This comparison isn't saved. It goes when you tap Done or leave the page.</p>`;
+}
+const fld=(label,path,v,type="number",extra="")=>`<label>${label}<input data-bf="${path}" type="${type}" ${type=="number"?'step="any" inputmode="decimal"':""} value="${esc(v??"")}" ${extra}></label>`;
+function lineRows(k){
+  return bf[k].map((x,i)=>`<div class="bline">${fld("Name",`${k}.${i}.name`,x.name,"text",'maxlength="60"')}${fld("kWh",`${k}.${i}.kwh`,x.kwh)}${fld("c/kWh",`${k}.${i}.rate`,c3(x.rate))}${fld("Amount $",`${k}.${i}.amount`,x.amount)}
+    <button data-bdrop="${k}.${i}" aria-label="Remove this line">✕</button></div>`).join("")+`<p><button data-badd="${k}">Add a line</button></p>`;
+}
+function drawForm(read){
+  const el=$("#billForm"), on=bf&&!bres; el.hidden=!on; $("#billAdd").hidden=!!bf; if(!on){el.innerHTML="";return}
+  el.innerHTML=`<h2>${read?"Check these figures":"Your bill"}</h2>
+   ${read?`<p>${read}</p>`:""}
+   <div class="row">${fld("First day","start",bf.start,"date")}${fld("Last day","end",bf.end,"date")}${fld("Charges for this bill $","total",bf.total)}</div>
+   <p class="hint">Just this period's charges, without any earlier balance or payments. Use a minus sign for a credit.${bf.due!=null?` The amount due on the bill is ${cr(bf.due)}.`:""}</p>
+   <h3>Usage</h3>${lineRows("usage")}<h3>Feed-in</h3>${lineRows("feedin")}
+   <h3>Supply charge</h3><div class="row">${fld("Days","supply.days",bf.supply.days)}${fld("Cents a day","supply.rate",c3(bf.supply.rate))}${fld("Amount $","supply.amount",bf.supply.amount)}</div>
+   <label class="chk" style="margin-top:14px"><input type="checkbox" data-bf="gst_added" ${bf.gst_added?"checked":""}> GST is added on top of these prices</label>
+   <p id="billSum" class="hint" style="margin-top:12px"></p><p class="warn" id="billErr" role="alert"></p>
+   <p class="bbtns"><button class="go" id="billGo">Compare</button><button id="billCancel">Cancel</button></p>`;
+  billSum();
+}
+const nv=v=>v===""||v==null?null:Number(v);
+const lineAmt=x=>nv(x.amount)??(nv(x.kwh)!=null&&nv(x.rate)!=null?x.kwh*x.rate/100:0);
+function billSum(){
+  const s=bf.supply, m=bf.gst_added?1.1:1, sa=nv(s.amount)??(nv(s.days)&&nv(s.rate)?s.days*s.rate/100:0);
+  const sum=m*(bf.usage.reduce((a,x)=>a+lineAmt(x),0)+sa)-bf.feedin.reduce((a,x)=>a+lineAmt(x),0), t=nv(bf.total), gap=t==null?null:t-sum;
+  $("#billSum").textContent=`These lines add up to ${cr(sum)}.`+(gap==null?"":Math.abs(gap)<.1?" That matches the bill.":` That is ${money(Math.abs(gap))} ${gap>0?"less":"more"} than the charges above. A discount, credit or fee can explain that. Otherwise check for a missing line.`);
+}
+function readNote(b){
+  const n=b.usage.length, f=b.feedin.length, miss=[];
+  if(!b.start) miss.push("the dates"); if(b.total==null) miss.push("the total"); if(!n) miss.push("usage"); if(!f) miss.push("feed-in"); if(b.supply.rate==null) miss.push("the supply charge");
+  return `Compare them with your bill and fix anything that's wrong.`+(miss.length?` <b class="warn">I couldn't find ${miss.length>1?miss.slice(0,-1).join(", ")+" or "+miss.at(-1):miss[0]}</b>, so add ${miss.length>1?"those":"that"} if ${miss.length>1?"they're":"it's"} on your bill.`:"");
+}
+$("#billFile").onchange=async e=>{
+  const f=e.target.files[0], msg=$("#billMsg"); if(!f) return;
+  msg.className="msg"; msg.textContent="Reading your bill…"; $("#billFile").disabled=true;
+  try{
+    if(f.size>15*1024*1024) throw new Error("That file is over 15 MB. Use the PDF your power company sent.");
+    const r=await fetch("/api/bill/read",{method:"POST",headers:{"Content-Type":"application/pdf"},body:f});
+    let j; try{j=await r.json()}catch(x){throw new Error("The bill didn't upload. Try again.")}
+    if(!r.ok) throw new Error(j.error||"The bill didn't upload. Try again.");
+    const note=readNote(j); if(!j.usage.length) j.usage=blankBill().usage;
+    bf=j; msg.textContent=""; drawForm(note); $("#billForm").scrollIntoView({block:"start"});
+  }catch(err){msg.className="msg warn"; msg.textContent=err.message}
+  $("#billFile").disabled=false; e.target.value="";
+};
+$("#billType").onclick=()=>{$("#billMsg").textContent=""; bf=blankBill(); drawForm()};
+document.addEventListener("input",e=>{
+  const p=e.target.dataset.bf; if(!p||!bf) return;
+  const k=p.split("."), o=k.slice(0,-1).reduce((a,x)=>a[x],bf), key=k.at(-1); o[key]=e.target.type=="checkbox"?e.target.checked:e.target.value;
+  if((key=="kwh"||key=="rate"||key=="days")&&nv(o.rate)!=null&&nv(o.kwh??o.days)!=null){ // keep the amount in step with the two it comes from
+    o.amount=(Number(o.kwh??o.days)*o.rate/100).toFixed(2); const a=document.querySelector(`[data-bf="${[...k.slice(0,-1),"amount"].join(".")}"]`); if(a) a.value=o.amount;
+  }
+  billSum();
+});
+async function checkBill(){
+  const err=$("#billErr"), b=$("#billGo"); err.textContent=""; b.disabled=true;
+  try{bres=await api("/api/bill/check",bf); drawForm(); drawResult(); $("#billOut").scrollIntoView({block:"start"})}
+  catch(e){b.disabled=false; err.textContent=e.message}
+}
+document.addEventListener("click",e=>{
+  const t=e.target, d=t.dataset||{};
+  if(t.id=="billGo") checkBill();
+  else if(t.id=="billCancel"||t.id=="billDone"){bf=bres=null; drawForm(); drawResult(); window.scrollTo(0,0)}
+  else if(t.id=="billBack"){bres=null; drawResult(); drawForm()}
+  else if(d.badd){bf[d.badd].push({name:"",kwh:"",rate:"",amount:""}); drawForm()}
+  else if(d.bdrop){const [k,i]=d.bdrop.split("."); bf[k].splice(+i,1); drawForm()}
+});
 
 (async()=>{
   checkUsage(); loadAlerts();
