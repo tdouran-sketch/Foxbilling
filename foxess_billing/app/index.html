@@ -598,7 +598,8 @@ function billSum(){
 function readNote(b){
   const n=b.usage.length, f=b.feedin.length, miss=[];
   if(!b.start) miss.push("the dates"); if(b.total==null) miss.push("the total"); if(!n) miss.push("usage"); if(!f) miss.push("feed-in"); if(b.supply.rate==null) miss.push("the supply charge");
-  return `Compare them with your bill and fix anything that's wrong.`+(miss.length?` <b class="warn">I couldn't find ${miss.length>1?miss.slice(0,-1).join(", ")+" or "+miss.at(-1):miss[0]}</b>, so add ${miss.length>1?"those":"that"} if ${miss.length>1?"they're":"it's"} on your bill.`:"");
+  return `Compare them with your bill and fix anything that's wrong.`+(miss.length?` <b class="warn">I couldn't find ${miss.length>1?miss.slice(0,-1).join(", ")+" or "+miss.at(-1):miss[0]}</b>, so add ${miss.length>1?"those":"that"} if ${miss.length>1?"they're":"it's"} on your bill.`:"")
+    +(b.found||[]).map(x=>`<br><br>${esc(x)}`).join("");
 }
 $("#billFile").onchange=async e=>{
   const f=e.target.files[0], msg=$("#billMsg"); if(!f) return;

@@ -1,5 +1,5 @@
 name: FoxESS Billing
-version: "1.8.0"
+version: "1.8.1"
 slug: foxess_billing
 description: Power bill estimator for the FoxESS KH9.9 - tariffs, billing period, daily calendar, forecast
 arch:

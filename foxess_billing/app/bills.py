@@ -16,15 +16,15 @@ RANGE = re.compile(DATE + r"\s*(?:to|until|through|-|–|—)\s*" + DATE, re.I)
 ANY_DATE = re.compile(DATE, re.I)
 SHORT_DATE = re.compile(r"\b\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b", re.I)
 CLOCK = re.compile(r"\b\d{1,2}(?:[:.]\d{2})?\s?(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\b\d{1,2}\s?-\s?\d{1,2}\s?(?:am|pm)\b", re.I)
-NUM = re.compile(r"(?P<neg>[-–−]\s?)?(?P<cur>\$)?\s?(?P<neg2>[-–−])?(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+NUM = re.compile(r"(?P<pre>\bcr\s*)?(?P<neg>[-–−]\s?)?(?P<cur>\$)?\s?(?P<neg2>[-–−])?(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
                  r"\s?(?P<unit>kwh|c/kwh|c\b|¢|cents?|days?|%)?(?P<cr>\s?cr\b)?", re.I)
 FEED = re.compile(r"feed.?in|\bexport|\bfit\b|buy.?back|solar(?!\s*(?:sponge|soak|saver|usage|consumption|charge))|sold to", re.I)
 SUPPLY = re.compile(r"suppl|service (?:to property|charge|fee)|daily (?:charge|fee)|fixed charge", re.I)
 USAGE = re.compile(r"usage|peak|shoulder|consum|anytime|general|controlled|\bev\b|free|night|step|block|tariff|energy|sponge|soak|"
                    r"import|electricity|overnight|day ?time|evening|first|next|remaining|balance", re.I)
 SKIP = re.compile(r"average|last (?:bill|year)|same time|previous|compare|greenhouse|\bco2|tonnes|meter (?:no|num|read)|estimated cost", re.I)
-CHARGES = (r"total (?:new|current) charges", r"(?:new|current) charges(?! and)", r"total charges", r"charges (?:for )?this (?:bill|period)",
-           r"total (?:for )?this (?:bill|invoice|period)", r"total electricity(?: charges)?", r"(?:bill|invoice) total")
+CHARGES = (r"total (?:new|current) charges", r"(?:new|current) charges(?! and)", r"total (?:for )?this (?:bill|invoice|period)",
+           r"total charges", r"charges (?:for )?this (?:bill|period)", r"total electricity(?: charges)?", r"(?:bill|invoice) total")
 DUE = (r"total (?:amount )?due", r"amount (?:due|payable)", r"please pay", r"balance due", r"(?:account |closing )balance")
 CHANGE = re.compile(r"(?:prices?|rates?|tariffs?|charges|feed-in)\b[^.]{0,80}\b(?:chang|increas|decreas|going up|updat|reduc)\w*|"
                     r"\b(?:chang|increas|decreas|updat|reduc)\w*[^.]{0,60}\b(?:prices?|rates?|tariffs?|charges)\b", re.I)
@@ -92,7 +92,7 @@ def numbers(line):
     for m in NUM.finditer(line):
         v = float(m["n"].replace(",", ""))
         unit = (m["unit"] or "").lower()
-        out.append({"v": v, "unit": unit, "cur": bool(m["cur"]), "neg": bool(m["neg"] or m["neg2"] or m["cr"]),
+        out.append({"v": v, "unit": unit, "cur": bool(m["cur"]), "neg": bool(m["pre"] or m["neg"] or m["neg2"] or m["cr"]),
                     "dp": len(m["n"].split(".")[1]) if "." in m["n"] else 0, "at": m.start()})
     return [n for n in out if n["unit"] != "%"]
 
@@ -132,23 +132,45 @@ def tidy(name):
     return re.sub(r"\s+", " ", re.sub(r"[^\w /&()+'-]", " ", name)).strip(" -/()")[:60]
 
 
-def money_after(patterns, text):
-    """The dollar amount that follows one of these labels, first label first. Credits come back negative."""
+MONEY = re.compile(r"(?P<pre>\bcr\s*)?(?P<neg>[-–−]\s?)?\$\s?(?P<neg2>[-–−])?(?P<n>[\d,]+\.\d\d)(?P<cr>\s?(?:cr\b|credit))?", re.I)
+
+
+def money_after(patterns, text, gst=False):
+    """The dollar amount that follows one of these labels on its line, first label first. Credits come back negative.
+    "Total for this bill includes GST $5.00 ... $55.00" gives 55.00, unless it is the GST being looked for."""
     for p in patterns:
-        for m in re.finditer(p + r"[^\n$]{0,90}?(?P<neg>[-–−]\s?)?\$\s?(?P<neg2>[-–−])?(?P<n>[\d,]+\.\d\d)(?P<cr>\s?(?:cr\b|credit))?", text, re.I):
-            v = float(m["n"].replace(",", ""))
-            return -v if m["neg"] or m["neg2"] or m["cr"] else v
+        for lab in re.finditer(p + r"(?P<rest>[^\n]*)", text, re.I):
+            for m in MONEY.finditer(lab["rest"]):
+                if not gst and re.search(r"\bgst\b[^$]{0,20}$", lab["rest"][:m.start()], re.I):
+                    continue
+                v = float(m["n"].replace(",", ""))
+                return -v if m["pre"] or m["neg"] or m["neg2"] or m["cr"] else v
     return None
+
+
+def meter_row(nums):
+    """The kWh on one row of a meter table: its last figure, checked as reading x multiplier."""
+    v = [n["v"] for n in nums if not n["cur"]]
+    return v[-1] if len(v) >= 3 and v[-1] and abs(v[-3] * v[-2] - v[-1]) <= 0.02 else None
 
 
 def parse(text):
     start, end = find_period(text)
     usage, feedin, supply = [], [], None
     seen = set()
-    label = ""
+    label, in_meter, meter = "", False, []
     for raw in text.splitlines():
         line = SHORT_DATE.sub(" ", CLOCK.sub(lambda m: " " * len(m[0]), ANY_DATE.sub(" ", raw)))
         words = tidy(re.split(r"\s{3,}|\$|\d[\d,.]*\s*(?:kwh|days?)\b|\d+\.\d", line.strip(), flags=re.I)[0])
+        if re.search(r"\bmeter\b", line, re.I) and re.search(r"multiplier|usage|consumption", line, re.I):
+            in_meter = True
+        elif "$" in line or re.search(r"charges|amount", line, re.I):
+            in_meter = False
+        if in_meter and re.search(r"\d", line):  # readings, not charges
+            k = meter_row(numbers(line))
+            if k:
+                meter.append((k, bool(FEED.search(line))))
+            continue
         if not re.search(r"\d", line):
             label = words if 2 < len(words) < 60 else ""
             continue
@@ -173,8 +195,23 @@ def parse(text):
             continue
         seen.add(key)
         (feedin if feed else usage).append({"name": named or ("Feed-in" if feed else "Usage"), "kwh": t[0], "rate": t[1], "amount": t[2]})
+    # Free power is sometimes left off the charges and only shows up as a meter reading nobody was charged for
+    found = []
+    free = re.search(r"\bfree (?:usage|power|energy|electricity|time|period|hours?)\b", text, re.I)
+    if free and not any(x["rate"] == 0 for x in usage):
+        billed = [x["kwh"] for x in usage + feedin]
+        spare = []
+        for k, feed in meter:
+            hit = next((b for b in billed if abs(b - k) <= 0.02), None)
+            if hit is not None:
+                billed.remove(hit)
+            elif not feed:
+                spare.append(k)
+        if len(spare) == 1:
+            usage.append({"name": free[0].title() if free[0].islower() else free[0], "kwh": spare[0], "rate": 0.0, "amount": 0.0})
+            found.append(f"Your bill lists {spare[0]:.2f} kWh in the meter readings that it doesn't charge for, so I've added it as free usage.")
     lines = sum(x["amount"] for x in usage) - sum(x["amount"] for x in feedin) + (supply["amount"] if supply else 0)
-    gst = money_after((r"\btotal gst\b", r"\bgst\b"), text)
+    gst = money_after((r"\btotal gst\b", r"\bgst\b"), text, gst=True)
     gst = abs(gst) if gst is not None else None
     charges, due = money_after(CHARGES, text), money_after(DUE, text)
     added = False
@@ -196,7 +233,7 @@ def parse(text):
     return {"start": start.isoformat() if start else "", "end": end.isoformat() if end else "", "total": charges,
             "due": due if due is not None and due != charges else None,
             "usage": usage, "feedin": feedin, "supply": supply or {"days": None, "rate": None, "amount": None},
-            "gst": gst, "gst_added": added, "notices": notes[:3],
+            "gst": gst, "gst_added": added, "notices": notes[:3], "found": found,
             "estimated": bool(re.search(r"\bestimated (?:read|meter|bill|usage)|based on an estimate", text, re.I))}
 
 
@@ -301,7 +338,14 @@ def compare(bill, settings, computed, cycle=None):
     days = (dt.date.fromisoformat(bill["end"]) - dt.date.fromisoformat(bill["start"])).days + 1
     if cycle:
         n, anchor = cycle
-        if days != n or (dt.date.fromisoformat(bill["start"]) - anchor).days % n:
+        first, last = dt.date.fromisoformat(bill["start"]), dt.date.fromisoformat(bill["end"])
+        nxt = last + dt.timedelta(days=1)
+        app_start = anchor + dt.timedelta(days=round((nxt - anchor).days / n) * n)
+        day = lambda d: f"{d.day} {d.strftime('%b')}"
+        if days != n and (nxt - anchor).days % n:
+            notes.append({"level": "warn", "text": f"This bill ran for {days} days, so your next one should start on {day(nxt)}. Your settings use a "
+                                                   f"{n}-day cycle, which starts it on {day(app_start)}."})
+        elif (first - anchor).days % n:
             notes.append({"level": "warn", "text": f"This bill covers {days} days from {bill['start'][8:].lstrip('0')}/{bill['start'][5:7]}, "
                                                    "which doesn't line up with the billing cycle in your settings."})
     use, feed = sum(x["amount"] for x in bill["usage"]) * bill_gst, sum(x["amount"] for x in bill["feedin"])
