@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status - Power bill</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head><body>
+<header id="nav"></header>
+<main>
+<h1>Status</h1>
+
+<section><h2>Settings</h2>
+<p>Your billing period, tariffs, supply charge, solar panels, battery and checks are set in Home Assistant, so they sit with all your other settings.</p>
+<p><a href="/all-settings/billing-settings" target="_top"><button>Open Billing settings</button></a></p>
+<p class="hint">Home Assistant, All settings, Billing settings. Changes there update the totals within a few seconds.</p></section>
+
+<section><h2>Inverter connection</h2>
+<p id="conn">Checking…</p>
+<p class="hint">The API key and inverter serial number are kept in this add-on's Configuration tab (Settings, Apps, FoxESS Billing, Configuration), not in a helper, so they stay private. Create the key on foxesscloud.com under your profile, in API Management. Use the inverter's serial number, not the datalogger's.</p>
+<p><button id="test">Test connection</button> <span class="msg" id="tmsg"></span></p></section>
+
+<section><h2>Bill for this period</h2>
+<p id="ptext" class="msg"></p>
+<div class="stats" id="psum" aria-live="polite">Loading…</div>
+<p class="hint" id="psummsg" style="margin-top:8px"></p></section>
+
+<section><h2>FoxESS API usage</h2>
+<div id="usage">Loading…</div>
+<p style="margin-top:10px"><button id="qcheck">Check with FoxESS</button></p>
+<p class="hint" id="qmsg" style="margin-top:10px"></p>
+<p class="hint">Counts every request this app makes to FoxESS and starts again at the reset time, and checks itself against FoxESS's own count once an hour. The daily limit and reset time are set under Billing settings, Checks and limits.</p>
+<details><summary>Last 7 periods</summary><table class="cmp" id="uhist"></table></details></section>
+
+<section><h2>Grid</h2>
+<details open><summary>Recent grid events</summary><div id="gevents" class="hint">Loading…</div></details></section>
+
+<section><h2>Detect from the inverter</h2>
+<p class="hint">Asks FoxESS for the inverter rating, battery capacity and the minimum state of charge set in the inverter, and offers to put them into Billing settings.</p>
+<p><button id="detect">Detect from inverter</button> <button id="apply" hidden>Use these in Billing settings</button></p>
+<p id="dmsg" class="msg"></p>
+<details id="rawwrap" hidden><summary>What FoxESS returned</summary><pre id="raw"></pre></details></section>
+</main>
+<script src="/common.js"></script>
+<script>
+const statBox=(label,value,note="",cls="")=>`<div class="stat ${cls}"><small>${label}</small><b>${value}</b><span>${note}</span></div>`;
+let found=null;
+
+async function conn(){
+  try{const c=await api("/api/config");
+    if(c.data_source=="ha"){
+      $("#conn").innerHTML="Reading inverter data from Home Assistant sensors (Modbus). Choose the sensors in All settings, Billing settings, Inverter data.";
+      $("#conn").nextElementSibling.hidden=true; $("#usage").closest("section").hidden=true; return;
+    }
+    $("#conn").innerHTML=c.has_key&&c.sn?`Key saved. Inverter serial number <b>${esc(c.sn)}</b>.`:`<span class="warn">Add your FoxESS API key and inverter serial number in the add-on's Configuration tab.</span>`;
+    if(!c.settings_imported) $("#conn").innerHTML+=`<br><span class="warn">Settings have not been moved to Home Assistant yet. This happens by itself a minute after the add-on starts.</span>`;
+  }catch(e){$("#conn").textContent=e.message}
+}
+async function periodText(){
+  try{const p=await api("/api/period");
+    $("#ptext").textContent=`Currently using ${dmy(p.start)} to ${dmy(p.end)} (${p.full_days} days${p.elapsed_days<p.full_days?`, day ${p.elapsed_days} of ${p.full_days} so far`:""}).`}
+  catch(e){$("#ptext").textContent=e.message}
+}
+async function periodSummary(){
+  const msg=$("#psummsg");
+  try{
+    const [b,pr]=await Promise.all([api("/api/bill"),api("/api/predict").catch(()=>null)]);
+    const p=b.period, x=b.plans[0], px=pr&&pr.plans&&pr.plans[0], final=p.elapsed_days>=p.full_days;
+    $("#psum").innerHTML=!x?"<span>Add your rates in Home Assistant under All settings, Billing settings to see a total.</span>":
+      statBox("Period",`${dmy(p.start)} to ${dmy(p.end)}`,`${p.full_days} days`)
+      +statBox(final?"Final bill":"Bill so far",money(x.total),`${p.elapsed_days} of ${p.full_days} days counted`,x.total>0?"owe":"cred")
+      +(final?"":px?statBox("Predicted at end",money(px.total),`${dmy(p.end)}, ${p.full_days-p.elapsed_days} days to go`,px.total>0?"owe":"cred"):"");
+    msg.textContent="";
+  }catch(e){
+    $("#psum").innerHTML="";
+    msg.textContent=paused(e)?"Paused until FoxESS allows more requests. The total will catch up by itself.":e.message;
+  }
+}
+async function usage(){
+  try{
+    const u=await api("/api/usage"), pct=Math.min(100,u.used/u.limit*100), left=Math.max((new Date(u.resets_at)-new Date())/3600000,0);
+    const tm=d=>new Date(d).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+    let note="";
+    if(u.blocked) note+=`<p class="warn">${esc(u.blocked.message)}</p>`;
+    if(u.fox) note+=`<p class="hint">At ${tm(u.fox.at)} FoxESS itself reported ${u.fox.used.toLocaleString()} of ${u.fox.total.toLocaleString()} used. The figure above starts from that and adds the requests made since.</p>`;
+    if(u.reset_seen){
+      const a=new Date(u.reset_seen.from), b=new Date(u.reset_seen.to);
+      note+=`<p class="hint">FoxESS last reset its count between ${tm(a)} and ${tm(b)}. If that differs from your reset time, change it in Billing settings, Checks and limits.</p>`;
+    }
+    if(!u.tz_ok) note+=`<p class="warn">The app could not read your time zone from Home Assistant, so it is using ${esc(u.timezone)}. Reset times and "today" may be out by the difference.</p>`;
+    $("#usage").innerHTML=`<p><b style="font-size:22px">${u.used.toLocaleString()}</b> of ${u.limit.toLocaleString()} calls used (${pct.toFixed(0)}%), ${Math.max(u.limit-u.used,0).toLocaleString()} left.</p>
+     <div class="bar ${pct>=80?"hot":""}" role="img" aria-label="${pct.toFixed(0)} percent of the daily call limit used"><i style="width:${pct}%"></i></div>
+     <p class="hint">This period began ${stamp(new Date(u.start))} and resets ${stamp(new Date(u.resets_at))}, in ${dur(left)}. Times are in ${esc(u.timezone)}.</p>${note}`;
+    $("#uhist").innerHTML=`<tr><th>Period starting</th><th>Calls</th></tr>`+u.history.map(r=>`<tr><td>${dmy(r.day)}</td><td>${r.n.toLocaleString()}</td></tr>`).join("");
+  }catch(e){$("#usage").textContent=e.message}
+}
+async function gridEvents(){
+  try{
+    const r=await api("/api/grid/events"), when=t=>stamp(new Date(t));
+    const now=r.current?`<p>Currently ${r.current.up?"on grid":"off grid"}, as first seen ${when(r.current.since)}.</p>`:"<p>No grid readings yet.</p>";
+    $("#gevents").innerHTML=now+(r.events.length?`<table class="cmp"><tr><th>When</th><th>Event</th><th>Time in the previous state</th></tr>${r.events.map(e=>`<tr><td>${when(e.ts)}</td><td>${e.state=="down"?"Grid lost":"Grid restored"}</td><td>${Math.round(e.minutes)} min</td></tr>`).join("")}</table>`:"");
+  }catch(e){$("#gevents").textContent=e.message}
+}
+$("#qcheck").onclick=async()=>{
+  const m=$("#qmsg"); m.textContent="Asking FoxESS…";
+  try{
+    const q=await api("/api/quota"), used=q.total-q.remaining;
+    m.textContent=`FoxESS reports ${used.toLocaleString()} used and ${q.remaining.toLocaleString()} left of ${q.total.toLocaleString()}. This check is itself one call.`;
+  }catch(e){m.textContent="FoxESS did not give a figure: "+e.message}
+  usage();
+};
+$("#test").onclick=async()=>{
+  const t=$("#tmsg"); t.textContent="Testing…";
+  try{
+    const l=await api("/api/live"), v=k=>l[k]?l[k][0]+" "+l[k][1]:"-";
+    t.textContent=`Connected. Solar ${v("pvPower")}, home ${v("loadsPower")}, battery ${v("SoC")}.`;
+    try{const q=await api("/api/quota");t.textContent+=` API calls left today: ${q.remaining} of ${q.total}.`}catch(e){}
+  }catch(e){t.textContent=e.message}
+};
+$("#detect").onclick=async()=>{
+  const m=$("#dmsg"); m.textContent="Asking FoxESS…"; $("#apply").hidden=true;
+  const names={inverter_kw:"inverter rating (kW)",battery_kwh:"battery capacity (kWh)",min_soc:"minimum SoC (%)"};
+  try{
+    const r=await api("/api/detect"), got=Object.keys(r.found); found=r.found;
+    const miss=Object.keys(names).filter(k=>!(k in r.found)).map(k=>names[k]).concat(["panel array size","panel tilt and direction"]);
+    m.innerHTML=`Found: ${got.length?got.map(k=>names[k]+" "+r.found[k]).join(", "):"nothing"}. Enter these yourself in Billing settings: ${miss.join(", ")}.`+(r.notes.length?`<br>${r.notes.map(esc).join("<br>")}`:"");
+    $("#raw").textContent=JSON.stringify(r.raw,null,2); $("#rawwrap").hidden=false; $("#apply").hidden=!got.length;
+  }catch(e){m.textContent=e.message}
+};
+$("#apply").onclick=async()=>{
+  try{await api("/api/apply_detected",{found}); $("#dmsg").textContent="Saved to Billing settings."; $("#apply").hidden=true}
+  catch(e){$("#dmsg").textContent="Could not save: "+e.message}
+};
+conn(); periodText(); periodSummary(); usage(); gridEvents();
+setInterval(()=>{periodText();periodSummary();usage()},30000);
+</script></body></html>

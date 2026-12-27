@@ -1,0 +1,24 @@
+name: FoxESS Billing
+version: "1.7.0"
+slug: foxess_billing
+description: Power bill estimator for the FoxESS KH9.9 - tariffs, billing period, daily calendar, forecast
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:cash-multiple
+panel_title: Power Bill
+homeassistant_api: true
+map:
+  - type: share
+    read_only: false
+options:
+  api_key: ""
+  sn: ""
+schema:
+  api_key: password?
+  sn: str?
